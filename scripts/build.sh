@@ -9,21 +9,52 @@ PROGRAM_NAME="мавка"
 BUILD_VERSION=$(cat ВЕРСІЯ)
 BUILD_MODE="$1"
 BUILD_PLATFORM="$2"
+BUILD_OUTFILE_TYPE="exe"
+exe_link_opts=""
 
 TSIL="${TSIL:-ціль}"
 
 CLANG_OPTIONS="-DMAVKA_VERSION=\"$BUILD_VERSION\" -Iпристрій_мавки/external/include"
 OPTIMIZATIONS_CFLAGS=""
+SHARED_LDFLAGS=""
 
 print_usage() {
-  echo "Usage: $0 <debug|release> <platform> [ll|o]"
+  echo "Usage: $0 <debug|release|debug-ar|release-ar|debug-so|release-so> <platform>"
   echo "Platforms: linux-x86_64, linux-aarch64, macos-x86_64, macos-aarch64, windows-x86_64, windows-aarch64, android-aarch64, wasm64"
 }
 
 set_build_mode() {
   case "$1" in
-    debug)   OPTIMIZATIONS_CFLAGS+="-g -O0" ;;
-    release) OPTIMIZATIONS_CFLAGS+="-O3" ;;
+    debug-ar)
+      BUILD_MODE="debug"
+      BUILD_OUTFILE_TYPE="ar"
+      OPTIMIZATIONS_CFLAGS+="-g -O0"
+    ;;
+    debug-so)
+      BUILD_MODE="debug"
+      BUILD_OUTFILE_TYPE="so"
+      OPTIMIZATIONS_CFLAGS+="-g -O0"
+    ;;
+    debug*)
+      BUILD_MODE="debug"
+      BUILD_OUTFILE_TYPE="exe"
+      OPTIMIZATIONS_CFLAGS+="-g -O0"
+    ;;
+    release-ar)
+      BUILD_MODE="release"
+      BUILD_OUTFILE_TYPE="ar"
+      OPTIMIZATIONS_CFLAGS+="-O3"
+    ;;
+    release-so)
+      BUILD_MODE="release"
+      BUILD_OUTFILE_TYPE="so"
+      OPTIMIZATIONS_CFLAGS+="-O3"
+    ;;
+    release*)
+      BUILD_MODE="release"
+      BUILD_OUTFILE_TYPE="exe"
+      OPTIMIZATIONS_CFLAGS+="-O3"
+    ;;
     *)
       echo "Unsupported build mode: $1"
       print_usage
@@ -136,7 +167,8 @@ set_platform_vars() {
       TSIL_PLATFORM="віндовс-ікс86_64"
       TSIL_PLATFORM_FOLDER="віндовс-ікс86_64"
       OUTFILENAME="$PROGRAM_NAME.exe"
-      extra_opts="-static -lws2_32 -liphlpapi -luserenv -ldbghelp -lole32 -lgdi32 -lcrypt32 -luser32"
+      exe_link_opts="-static"
+      extra_opts="-lws2_32 -liphlpapi -luserenv -ldbghelp -lole32 -lgdi32 -lcrypt32 -luser32"
       static_libs="scripts/icon.res"
       ;;
     windows-aarch64)
@@ -156,7 +188,8 @@ set_platform_vars() {
       TSIL_PLATFORM="віндовс-аарч64"
       TSIL_PLATFORM_FOLDER="віндовс-аарч64"
       OUTFILENAME="$PROGRAM_NAME.exe"
-      extra_opts="-static -lws2_32 -liphlpapi -luserenv -ldbghelp -lole32 -lgdi32 -lcrypt32 -luser32"
+      exe_link_opts="-static"
+      extra_opts="-lws2_32 -liphlpapi -luserenv -ldbghelp -lole32 -lgdi32 -lcrypt32 -luser32"
       static_libs="scripts/icon.res"
       ;;
     android-aarch64)
@@ -196,6 +229,18 @@ set_platform_vars() {
       exit 1 ;;
   esac
 
+  SHARED_LDFLAGS=""
+  if [ "$BUILD_OUTFILE_TYPE" = "so" ]; then
+    case "$BUILD_SYSTEM" in
+      linux|macos)
+        TARGET_CFLAGS="$TARGET_CFLAGS -fPIC"
+        ;;
+    esac
+    if [ "$BUILD_SYSTEM" != "wasm64" ]; then
+      SHARED_LDFLAGS="-shared"
+    fi
+  fi
+
   CLANG="$TARGET_CC $TARGET_CPPFLAGS $TARGET_CFLAGS $TARGET_LDFLAGS"
   CLANG_OPTIONS+=" $extra_opts $CFLAGS $DEPS_CFLAGS"
   STATIC_LIBS="${static_libs:+$static_libs }$DEPS_LIBS"
@@ -208,6 +253,17 @@ fi
 
 set_build_mode "$BUILD_MODE"
 set_platform_vars "$BUILD_PLATFORM"
+
+if [ "$BUILD_OUTFILE_TYPE" = "ar" ]; then
+  OUTFILENAME="$PROGRAM_NAME.a"
+elif [ "$BUILD_OUTFILE_TYPE" = "so" ]; then
+  case "$BUILD_SYSTEM" in
+    macos) OUTFILENAME="$PROGRAM_NAME.dylib" ;;
+    windows) OUTFILENAME="$PROGRAM_NAME.dll" ;;
+    wasm64) OUTFILENAME="$PROGRAM_NAME.wasm" ;;
+    *) OUTFILENAME="$PROGRAM_NAME.so" ;;
+  esac
+fi
 
 case "$BUILD_MODE" in
   debug)   TSIL_MODE="відлагодження" ;;
@@ -222,16 +278,24 @@ CLANG_CMD="$CLANG $CLANG_OPTIONS"
 OFILES=$(/bin/bash "$SCRIPT_DIR/build_tsil.sh" \
   "$BUILD_MODE" \
   "$BUILD_PLATFORM" \
-  "ll" \
+  "c" \
   "$TSIL" \
   "$TARGET_CC $TARGET_CPPFLAGS $TARGET_CFLAGS")
 
-echo "створення виконуваного файлу"
+if [ "$BUILD_OUTFILE_TYPE" = "exe" ]; then
+  echo "створення виконуваного файлу"
+elif [ "$BUILD_OUTFILE_TYPE" = "ar" ]; then
+  echo "створення архіву"
+else
+  echo "створення динамічної бібліотеки"
+fi
 set -x
 
- $CLANG_CMD \
-  -c -o "$READY_DIR/main.o" \
-  "пристрій_мавки/external/$COMMON_SYSTEM/main_$COMMON_SYSTEM.c"
+if [ "$BUILD_OUTFILE_TYPE" = "exe" ]; then
+  $CLANG_CMD \
+    -c -o "$READY_DIR/main.o" \
+    "пристрій_мавки/external/$COMMON_SYSTEM/main_$COMMON_SYSTEM.c"
+fi
 
  $CLANG_CMD \
   -c -o "$READY_DIR/prystriy.o" \
@@ -241,12 +305,29 @@ set -x
   -c -o "$READY_DIR/prystriy_$COMMON_SYSTEM.o" \
   "пристрій_мавки/external/$COMMON_SYSTEM/prystriy_$COMMON_SYSTEM.c"
 
- $CLANG_CMD \
-  -o "$READY_DIR/$OUTFILENAME" \
-  "$READY_DIR/main.o" \
-  "$READY_DIR/prystriy.o" \
-  "$READY_DIR/prystriy_$COMMON_SYSTEM.o" \
-  $OFILES \
-  $STATIC_LIBS
+if [ "$BUILD_OUTFILE_TYPE" = "ar" ]; then
+  $TARGET_AR rcs \
+    "$READY_DIR/$OUTFILENAME" \
+    "$READY_DIR/prystriy.o" \
+    "$READY_DIR/prystriy_$COMMON_SYSTEM.o" \
+    $OFILES
+elif [ "$BUILD_OUTFILE_TYPE" = "so" ]; then
+  $CLANG_CMD \
+    $SHARED_LDFLAGS \
+    -o "$READY_DIR/$OUTFILENAME" \
+    "$READY_DIR/prystriy.o" \
+    "$READY_DIR/prystriy_$COMMON_SYSTEM.o" \
+    $OFILES \
+    $STATIC_LIBS
+else
+  $CLANG_CMD \
+    $exe_link_opts \
+    -o "$READY_DIR/$OUTFILENAME" \
+    "$READY_DIR/main.o" \
+    "$READY_DIR/prystriy.o" \
+    "$READY_DIR/prystriy_$COMMON_SYSTEM.o" \
+    $OFILES \
+    $STATIC_LIBS
+fi
 
 echo "готово: $READY_DIR/$OUTFILENAME"
